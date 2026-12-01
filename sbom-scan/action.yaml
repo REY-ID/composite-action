@@ -1,0 +1,105 @@
+name: 'SBOM Scan'
+description: 'Generate an SBOM with Syft and scan it for known CVEs with Grype'
+
+inputs:
+  SOURCE:
+    description: 'What Syft reads: "dir:." for the checked-out repo (dependency scan), or "registry:<image>" for an image already pushed'
+    default: 'dir:.'
+    required: false
+  SCAN_MODE:
+    description: 'off | report | enforce. report never fails the job; enforce fails it on fixable CVEs at or above SCAN_FAIL_ON'
+    default: 'off'
+    required: false
+  SCAN_FAIL_ON:
+    description: 'Lowest severity of a fixable CVE that fails an enforce run: negligible | low | medium | high | critical'
+    default: 'critical'
+    required: false
+  SCAN_PLATFORM:
+    description: 'Platform to scan in a multi-arch image, e.g. linux/amd64. For a comma list the first entry is used. Empty = Syft default. Ignored for dir: sources'
+    default: ''
+    required: false
+  ARTIFACT_NAME:
+    description: 'Name of the artifact that holds the SBOMs and reports (must be unique within the workflow run)'
+    default: 'sbom'
+    required: false
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install Syft
+      id: syft
+      if: ${{ inputs.SCAN_MODE != 'off' }}
+      continue-on-error: ${{ inputs.SCAN_MODE != 'enforce' }}
+      uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+
+    - name: Install Grype
+      id: grype
+      if: ${{ inputs.SCAN_MODE != 'off' }}
+      continue-on-error: ${{ inputs.SCAN_MODE != 'enforce' }}
+      uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+      with:
+        cache-db: true
+
+    - name: SBOM (Syft) and CVE scan (Grype)
+      if: ${{ inputs.SCAN_MODE != 'off' }}
+      shell: bash
+      env:
+        SOURCE: ${{ inputs.SOURCE }}
+        MODE: ${{ inputs.SCAN_MODE }}
+        FAIL_ON: ${{ inputs.SCAN_FAIL_ON }}
+        PLATFORM: ${{ inputs.SCAN_PLATFORM }}
+        SYFT: ${{ steps.syft.outputs.cmd }}
+        GRYPE: ${{ steps.grype.outputs.cmd }}
+        OUT: ${{ runner.temp }}/sbom-scan
+      run: |
+        mkdir -p "$OUT"
+        stop() {  # report mode never fails the job
+          echo "::warning::$1"
+          if [ "$MODE" = "enforce" ]; then exit 1; fi
+          exit 0
+        }
+        [ -n "$SYFT" ] && [ -n "$GRYPE" ] || stop "Syft or Grype was not installed"
+
+        LABEL="${SOURCE##*/}"          # registry:<host>/<svc>:<tag> -> <svc>:<tag>; dir:. stays dir:.
+        args=()
+        SCANNED_PLATFORM=""
+        PLATFORM="${PLATFORM%%,*}"     # first entry of a comma list
+        if [ -n "$PLATFORM" ] && [ "${SOURCE%%:*}" != "dir" ]; then
+          args+=(--platform "$PLATFORM")
+          SCANNED_PLATFORM="$PLATFORM"
+        fi
+
+        # SBOM. registry: sources reuse the docker/login-action credentials in ~/.docker/config.json
+        "$SYFT" "$SOURCE" "${args[@]}" \
+          -o spdx-json="$OUT/sbom.spdx.json" -o cyclonedx-json="$OUT/sbom.cdx.json" \
+          || stop "Syft could not read $LABEL"
+
+        # Full report, kept as an artifact
+        "$GRYPE" "sbom:$OUT/sbom.spdx.json" -o json --file "$OUT/grype.json" \
+          || stop "Grype could not scan the SBOM of $LABEL"
+
+        # Gate: fixable CVEs at or above FAIL_ON. Exceptions go in .grype.yaml at the repo root.
+        set +e
+        "$GRYPE" "sbom:$OUT/sbom.spdx.json" --only-fixed --fail-on "$FAIL_ON" -o table > "$OUT/grype-fixable.txt"
+        rc=$?
+        set -e
+
+        {
+          echo "### Grype: \`$LABEL\` ${SCANNED_PLATFORM:+($SCANNED_PLATFORM)}"
+          echo "Mode: $MODE. Gate: fixable, $FAIL_ON and above. Exit code: $rc."
+          echo '```'
+          head -n 80 "$OUT/grype-fixable.txt"
+          echo '```'
+        } >> "$GITHUB_STEP_SUMMARY"
+
+        [ "$rc" -eq 0 ] || stop "Fixable $FAIL_ON-or-above CVEs in $LABEL"
+
+    - name: Upload SBOM and reports
+      if: ${{ always() && inputs.SCAN_MODE != 'off' }}
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: ${{ inputs.ARTIFACT_NAME }}
+        path: ${{ runner.temp }}/sbom-scan/
+        retention-days: 30
+        if-no-files-found: ignore
