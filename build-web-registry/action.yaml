@@ -33,6 +33,18 @@ inputs:
   PAT:
     description: 'Personal Access Token'
     required: true
+  SCAN_MODE:
+    description: 'SBOM + CVE scan of the pushed image: off | report | enforce'
+    default: 'off'
+    required: false
+  SCAN_FAIL_ON:
+    description: 'Lowest severity of a fixable CVE that fails an enforce scan'
+    default: 'critical'
+    required: false
+  SCAN_PLATFORM:
+    description: 'Platform to scan; empty = Syft default (the image is single-platform)'
+    default: ''
+    required: false
 
 runs:
   using: "composite"
@@ -100,6 +112,16 @@ runs:
         cache-to: type=registry,ref=${{ inputs.AWS_ACCOUNT_ID }}.dkr.ecr.${{ inputs.AWS_REGION }}.amazonaws.com/${{ inputs.SERVICE_NAME }}:rey-cache,mode=max,image-manifest=true,oci-mediatypes=true
         tags: |
           "${{ inputs.AWS_ACCOUNT_ID }}.dkr.ecr.${{ inputs.AWS_REGION }}.amazonaws.com/${{ inputs.SERVICE_NAME }}:${{ inputs.IMAGE_TAG }}"
+
+    - name: SBOM and CVE scan
+      if: ${{ inputs.SCAN_MODE != 'off' }}
+      uses: REY-ID/composite-action/sbom-scan@master
+      with:
+        SOURCE: registry:${{ inputs.AWS_ACCOUNT_ID }}.dkr.ecr.${{ inputs.AWS_REGION }}.amazonaws.com/${{ inputs.SERVICE_NAME }}:${{ inputs.IMAGE_TAG }}
+        SCAN_MODE: ${{ inputs.SCAN_MODE }}
+        SCAN_FAIL_ON: ${{ inputs.SCAN_FAIL_ON }}
+        SCAN_PLATFORM: ${{ inputs.SCAN_PLATFORM }}
+        ARTIFACT_NAME: sbom-${{ inputs.SERVICE_NAME }}-${{ inputs.IMAGE_TAG }}-${{ github.run_attempt }}
 
     - name: Notify slack if fail
       if: ${{ failure() && inputs.SLACK_WEBHOOK }}

@@ -12,6 +12,14 @@ inputs:
     description: 'With coverage'
     required: false
     default: "true"
+  SCAN_MODE:
+    description: 'SBOM + CVE scan of the repo dependencies (dir:.): off | report | enforce'
+    required: false
+    default: 'off'
+  SCAN_FAIL_ON:
+    description: 'Lowest severity of a fixable CVE that fails an enforce scan'
+    required: false
+    default: 'critical'
 
 runs:
   using: "composite"
@@ -45,3 +53,12 @@ runs:
     # timeout-minutes: 5 // not supported in composite actions
     env:
       SONAR_TOKEN: ${{ inputs.SONAR_TOKEN }}
+
+  - name: Dependency SBOM and CVE scan
+    if: ${{ !cancelled() && inputs.SCAN_MODE != 'off' }}
+    uses: REY-ID/composite-action/sbom-scan@master
+    with:
+      SOURCE: dir:.
+      SCAN_MODE: ${{ inputs.SCAN_MODE }}
+      SCAN_FAIL_ON: ${{ inputs.SCAN_FAIL_ON }}
+      ARTIFACT_NAME: sbom-deps-${{ github.job }}-${{ github.run_attempt }}
