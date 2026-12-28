@@ -1,5 +1,5 @@
 name: 'SBOM Scan'
-description: 'Generate an SBOM with Syft and scan it for known CVEs with Grype'
+description: 'Generate an SBOM with Syft and optionally scan it for known CVEs with Grype'
 
 inputs:
   SOURCE:
@@ -7,7 +7,7 @@ inputs:
     default: 'dir:.'
     required: false
   SCAN_MODE:
-    description: 'off | report | enforce. report never fails the job; enforce fails it on fixable CVEs at or above SCAN_FAIL_ON'
+    description: 'off | sbom | report | enforce. sbom only generates the SBOM and never fails the job; report never fails the job; enforce fails it on fixable CVEs at or above SCAN_FAIL_ON'
     default: 'off'
     required: false
   SCAN_FAIL_ON:
@@ -34,7 +34,7 @@ runs:
 
     - name: Install Grype
       id: grype
-      if: ${{ inputs.SCAN_MODE != 'off' }}
+      if: ${{ inputs.SCAN_MODE == 'report' || inputs.SCAN_MODE == 'enforce' }}
       continue-on-error: ${{ inputs.SCAN_MODE != 'enforce' }}
       uses: anchore/scan-action/download-grype@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
       with:
@@ -58,7 +58,8 @@ runs:
           if [ "$MODE" = "enforce" ]; then exit 1; fi
           exit 0
         }
-        [ -n "$SYFT" ] && [ -n "$GRYPE" ] || stop "Syft or Grype was not installed"
+        [ -n "$SYFT" ] || stop "Syft was not installed"
+        [ "$MODE" = "sbom" ] || [ -n "$GRYPE" ] || stop "Grype was not installed"
 
         LABEL="${SOURCE##*/}"          # registry:<host>/<svc>:<tag> -> <svc>:<tag>; dir:. stays dir:.
         args=()
@@ -70,9 +71,19 @@ runs:
         fi
 
         # SBOM. registry: sources reuse the docker/login-action credentials in ~/.docker/config.json
-        "$SYFT" "$SOURCE" "${args[@]}" \
+        timeout 10m "$SYFT" "$SOURCE" "${args[@]}" \
           -o spdx-json="$OUT/sbom.spdx.json" -o cyclonedx-json="$OUT/sbom.cdx.json" \
-          || stop "Syft could not read $LABEL"
+          || { rm -f "$OUT"/sbom.*; stop "Syft could not read $LABEL"; }
+
+        if [ "$MODE" = "sbom" ]; then
+          COUNT=$( { grep -o '"purl":' "$OUT/sbom.cdx.json" || true; } | wc -l)
+          {
+            echo "### SBOM: \`$LABEL\` ${SCANNED_PLATFORM:+($SCANNED_PLATFORM)}"
+            echo "Packages: $COUNT"
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$COUNT" -gt 0 ] || stop "The SBOM of $LABEL has no packages"
+          exit 0
+        fi
 
         # Full report, kept as an artifact
         "$GRYPE" "sbom:$OUT/sbom.spdx.json" -o json --file "$OUT/grype.json" \
@@ -101,5 +112,5 @@ runs:
       with:
         name: ${{ inputs.ARTIFACT_NAME }}
         path: ${{ runner.temp }}/sbom-scan/
-        retention-days: 30
+        retention-days: 90
         if-no-files-found: ignore
