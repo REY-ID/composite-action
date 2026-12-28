@@ -34,7 +34,7 @@ inputs:
     description: 'Personal Access Token'
     required: true
   SCAN_MODE:
-    description: 'SBOM + CVE scan of the pushed image: off | report | enforce'
+    description: 'SBOM + CVE scan of the pushed image: off | auto | sbom | report | enforce. auto runs sbom for REY-ID/rey-* images tagged v*, and nothing otherwise'
     default: 'off'
     required: false
   SCAN_FAIL_ON:
@@ -114,11 +114,11 @@ runs:
           "${{ inputs.AWS_ACCOUNT_ID }}.dkr.ecr.${{ inputs.AWS_REGION }}.amazonaws.com/${{ inputs.SERVICE_NAME }}:${{ inputs.IMAGE_TAG }}"
 
     - name: SBOM and CVE scan
-      if: ${{ inputs.SCAN_MODE != 'off' }}
+      if: ${{ inputs.SCAN_MODE != 'off' && (inputs.SCAN_MODE != 'auto' || (startsWith(github.repository, 'REY-ID/rey-') && startsWith(inputs.IMAGE_TAG, 'v'))) }}
       uses: REY-ID/composite-action/sbom-scan@master
       with:
         SOURCE: registry:${{ inputs.AWS_ACCOUNT_ID }}.dkr.ecr.${{ inputs.AWS_REGION }}.amazonaws.com/${{ inputs.SERVICE_NAME }}:${{ inputs.IMAGE_TAG }}
-        SCAN_MODE: ${{ inputs.SCAN_MODE }}
+        SCAN_MODE: ${{ inputs.SCAN_MODE == 'auto' && 'sbom' || inputs.SCAN_MODE }}
         SCAN_FAIL_ON: ${{ inputs.SCAN_FAIL_ON }}
         SCAN_PLATFORM: ${{ inputs.SCAN_PLATFORM }}
         ARTIFACT_NAME: sbom-${{ inputs.SERVICE_NAME }}-${{ inputs.IMAGE_TAG }}-${{ github.run_attempt }}
